@@ -115,13 +115,13 @@ jobs:
       VERSION_CODE: ${{ needs.prepare.outputs.version_code }}
       CACHE_MODE: folder
       CACHE_FOLDER: ${{ github.workspace }}/gh-cache
+      LIBPLACEBO_CACHE_FOLDER: ${{ github.workspace }}/gh-libplacebo-cache
 
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_BASEDIR: ${{ github.workspace }}
       CCACHE_MAXSIZE: 5G
       CCACHE_COMPRESS: "true"
       CCACHE_NOHASHDIR: "true"
-      CCACHE_DISABLE: "true"
 
       GRADLE_OPTS: >-
         -Xmx4G
@@ -173,6 +173,21 @@ jobs:
       - name: Export CI environment variables
         run: buildscripts/include/ci.sh export >> "$GITHUB_ENV"
 
+      - name: Restore FongMi native build
+        if: matrix.variant == 'mpv-fongmi'
+        id: fongmi-native-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            app/src/main/libs/
+            build/renderer-sdk/
+            buildscripts/build/bdj/*.jar
+            buildscripts/prefix/armv7l/lib/libbluray.a
+            buildscripts/prefix/armv7l/lib/libfreetype.a
+            buildscripts/prefix/arm64/lib/libbluray.a
+            buildscripts/prefix/arm64/lib/libfreetype.a
+          key: fongmi-native-${{ runner.os }}-${{ env.NATIVE_CACHE_IDENTIFIER }}
+
       - name: Restore Android SDK cache
         id: android-sdk-cache
         uses: actions/cache/restore@v6
@@ -191,7 +206,16 @@ jobs:
           restore-keys: |
             native-prefix-${{ runner.os }}-
 
+      - name: Restore FongMi libplacebo cache
+        if: matrix.variant == 'mpv-fongmi' && steps.fongmi-native-cache.outputs.cache-hit != 'true'
+        id: libplacebo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: gh-libplacebo-cache/
+          key: libplacebo-${{ runner.os }}-${{ env.LIBPLACEBO_CACHE_IDENTIFIER }}
+
       - name: Restore ccache
+        if: steps.fongmi-native-cache.outputs.cache-hit != 'true'
         id: ccache-cache
         uses: actions/cache/restore@v6
         with:
@@ -227,6 +251,7 @@ jobs:
             zip
 
       - name: Install Python build dependencies
+        if: steps.fongmi-native-cache.outputs.cache-hit != 'true'
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install --upgrade meson jinja2 jsonschema
@@ -234,7 +259,7 @@ jobs:
       - name: Download and restore native dependencies
         run: |
           set -euxo pipefail
-          mkdir -p "$CACHE_FOLDER"
+          mkdir -p "$CACHE_FOLDER" "$LIBPLACEBO_CACHE_FOLDER"
           buildscripts/include/ci.sh install
 
       - name: Save Android SDK cache
@@ -262,11 +287,11 @@ jobs:
           ./buildall.sh -n mpv-android
 
       - name: Show ccache stats
-        if: always()
+        if: always() && steps.fongmi-native-cache.outputs.cache-hit != 'true'
         run: ccache --show-stats || true
 
       - name: Save ccache
-        if: always() && steps.ccache-cache.outputs.cache-hit != 'true'
+        if: always() && steps.fongmi-native-cache.outputs.cache-hit != 'true' && steps.ccache-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .ccache/
