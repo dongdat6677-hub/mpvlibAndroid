@@ -1,3 +1,4 @@
+
 name: Sync Upstream
 
 on:
@@ -14,7 +15,7 @@ concurrency:
 
 jobs:
   sync:
-    name: Sync upstream and work branches
+    name: Sync, bump version and release AAR
     runs-on: ubuntu-latest
 
     steps:
@@ -31,18 +32,90 @@ jobs:
 
       - name: Fetch remotes
         run: |
+          set -euo pipefail
           git remote add upstream https://github.com/Riteshp2001/mpvlibAndroid.git
           git fetch origin --prune
           git fetch upstream --prune
 
       - name: Sync library branch
+        id: sync
         run: |
           set -euo pipefail
 
-          DEFAULT_BRANCH="library"
+          git checkout --force -B library origin/library
+          OLD_SHA="$(git rev-parse HEAD)"
 
-          git checkout --force -B "$DEFAULT_BRANCH" "origin/$DEFAULT_BRANCH"
+          git merge --no-edit -X ours upstream/library
 
-          git merge --no-edit -X ours "upstream/$DEFAULT_BRANCH"
+          NEW_SHA="$(git rev-parse HEAD)"
 
-          git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"
+          if [[ "$OLD_SHA" == "$NEW_SHA" ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No upstream changes."
+            exit 0
+          fi
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Automatically bump hotfix version
+        if: steps.sync.outputs.changed == 'true'
+        id: version
+        run: |
+          set -euo pipefail
+
+          FILE="app/build.gradle"
+
+          CURRENT="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$FILE" | head -n 1)"
+          CODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$FILE" | head -n 1)"
+
+          if [[ ! "$CURRENT" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "Unsupported four-component version: $CURRENT"
+            exit 1
+          fi
+
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          PATCH="${BASH_REMATCH[3]}"
+          HOTFIX="${BASH_REMATCH[4]}"
+
+          NEXT_HOTFIX=$((10#$HOTFIX + 1))
+          NEXT_CODE=$((10#$CODE + 1))
+
+          NEXT_VERSION="${MAJOR}.${MINOR}.${PATCH}.${NEXT_HOTFIX}"
+          NEXT_TAG="v${NEXT_VERSION}"
+
+          if git rev-parse -q --verify "refs/tags/$NEXT_TAG" >/dev/null; then
+            echo "Tag already exists: $NEXT_TAG"
+            exit 1
+          fi
+
+          sed -i \
+            "s/^version = \".*\"/version = \"$NEXT_VERSION\"/" "$FILE"
+
+          sed -i \
+            "s/^\([[:space:]]*versionCode[[:space:]]*\)[0-9]*/\1$NEXT_CODE/" "$FILE"
+
+          bash buildscripts/version.sh validate
+
+          echo "version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Commit updated version
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+
+          git add app/build.gradle
+          git commit -m "Bump mpvlib version to ${{ steps.version.outputs.version }}"
+
+          git push origin HEAD:refs/heads/library
+
+      - name: Create and push release tag
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          git tag -a "$RELEASE_TAG" -m "mpvlib $RELEASE_TAG"
+          git push origin "refs/tags/$RELEASE_TAG"
