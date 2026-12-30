@@ -1,121 +1,53 @@
-
 name: Sync Upstream
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "47 */6 * * *"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: upstream-sync-${{ github.repository }}
+  group: upstream-sync
   cancel-in-progress: false
 
 jobs:
   sync:
-    name: Sync, bump version and release AAR
+    name: Sync, bump version and tag release
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
-      - name: Checkout repository
+      - name: Checkout library
         uses: actions/checkout@v7
         with:
+          ref: library
           fetch-depth: 0
-          token: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          persist-credentials: false
 
       - name: Configure Git
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Fetch remotes
-        run: |
-          set -euo pipefail
-          git remote add upstream https://github.com/Riteshp2001/mpvlibAndroid.git
-          git fetch origin --prune
-          git fetch upstream --prune
-
-      - name: Sync library branch
+      - name: Apply upstream changes
         id: sync
-        run: |
-          set -euo pipefail
+        run: python3 -I .github/scripts/sync_upstream.py https://github.com/Riteshp2001/mpvlibAndroid.git library
 
-          git checkout --force -B library origin/library
-          OLD_SHA="$(git rev-parse HEAD)"
-
-          git merge --no-edit -X ours upstream/library
-
-          NEW_SHA="$(git rev-parse HEAD)"
-
-          if [[ "$OLD_SHA" == "$NEW_SHA" ]]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "No upstream changes."
-            exit 0
-          fi
-
-          echo "changed=true" >> "$GITHUB_OUTPUT"
-
-      - name: Automatically bump hotfix version
+      - name: Bump version
         if: steps.sync.outputs.changed == 'true'
         id: version
-        run: |
-          set -euo pipefail
+        run: python3 -I .github/scripts/bump_version.py
 
-          FILE="app/build.gradle"
-
-          CURRENT="$(sed -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$FILE" | head -n 1)"
-          CODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$FILE" | head -n 1)"
-
-          if [[ ! "$CURRENT" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-            echo "Unsupported four-component version: $CURRENT"
-            exit 1
-          fi
-
-          MAJOR="${BASH_REMATCH[1]}"
-          MINOR="${BASH_REMATCH[2]}"
-          PATCH="${BASH_REMATCH[3]}"
-          HOTFIX="${BASH_REMATCH[4]}"
-
-          NEXT_HOTFIX=$((10#$HOTFIX + 1))
-          NEXT_CODE=$((10#$CODE + 1))
-
-          NEXT_VERSION="${MAJOR}.${MINOR}.${PATCH}.${NEXT_HOTFIX}"
-          NEXT_TAG="v${NEXT_VERSION}"
-
-          if git rev-parse -q --verify "refs/tags/$NEXT_TAG" >/dev/null; then
-            echo "Tag already exists: $NEXT_TAG"
-            exit 1
-          fi
-
-          sed -i \
-            "s/^version = \".*\"/version = \"$NEXT_VERSION\"/" "$FILE"
-
-          sed -i \
-            "s/^\([[:space:]]*versionCode[[:space:]]*\)[0-9]*/\1$NEXT_CODE/" "$FILE"
-
-          bash buildscripts/version.sh validate
-
-          echo "version=$NEXT_VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$NEXT_TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Commit updated version
-        if: steps.sync.outputs.changed == 'true'
-        run: |
-          set -euo pipefail
-
-          git add app/build.gradle
-          git commit -m "Bump mpvlib version to ${{ steps.version.outputs.version }}"
-
-          git push origin HEAD:refs/heads/library
-
-      - name: Create and push release tag
+      - name: Push library and release tag
         if: steps.sync.outputs.changed == 'true'
         env:
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-
-          git tag -a "$RELEASE_TAG" -m "mpvlib $RELEASE_TAG"
-          git push origin "refs/tags/$RELEASE_TAG"
+          git commit -am "Bump mpvlib version to ${TAG#v}"
+          git tag -a "$TAG" -m "mpvlib $TAG"
+          git push --atomic "https://x-access-token:${SYNC_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            HEAD:refs/heads/library "refs/tags/$TAG"
